@@ -152,6 +152,7 @@ export async function createDevnetBondingCurveLaunch(
 
   const { execute, extInfo } = await raydium.launchpad.createLaunchpad({
     programId,
+    platformId: DEVNET_PROGRAM_ID.LAUNCHPAD_PLATFORM,
     mintA: mintKeypair.publicKey,
     decimals: input.decimals,
     name,
