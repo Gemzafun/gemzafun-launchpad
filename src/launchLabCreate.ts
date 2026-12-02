@@ -1,0 +1,192 @@
+import { Keypair, PublicKey } from "@solana/web3.js";
+import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import {
+  DEVNET_PROGRAM_ID,
+  LaunchpadConfig,
+  TxVersion,
+  getPdaLaunchpadConfigId,
+} from "@raydium-io/raydium-sdk-v2";
+import BN from "bn.js";
+import { loadRaydiumForWallet } from "./launchTransaction";
+
+type RaydiumClient = Awaited<ReturnType<typeof loadRaydiumForWallet>>;
+
+type LaunchInput = {
+  name: string;
+  symbol: string;
+  image: string;
+  supply: string;
+  decimals: number;
+  curveAllocationPercent: number;
+  fundraisingTargetSol: string;
+};
+
+const MAX_U64 = 18446744073709551615n;
+const LAMPORTS_PER_SOL = 1_000_000_000n;
+
+async function uploadLaunchMetadata(
+  name: string,
+  symbol: string,
+  image: string
+): Promise<string> {
+  const metadata = {
+    name,
+    symbol,
+    description: `${name} token launched on GEMZA.FUN via Raydium LaunchLab.`,
+    image,
+  };
+
+  const formData = new FormData();
+  formData.append(
+    "file",
+    new Blob([JSON.stringify(metadata)], { type: "application/json" }),
+    "launchlab-token-metadata.json"
+  );
+
+  const response = await fetch("/.netlify/functions/pinata-upload", {
+    method: "POST",
+    body: formData,
+  });
+  const result = await response.json();
+
+  if (!response.ok || !result.success || !result.url) {
+    throw new Error(result.error || "Could not upload LaunchLab metadata to Pinata.");
+  }
+
+  return result.url;
+}
+
+function parseSolToLamports(value: string): bigint {
+  const normalized = value.trim();
+  if (!/^\d+(\.\d{1,9})?$/.test(normalized)) {
+    throw new Error("Fundraising target must be a SOL amount with up to 9 decimal places.");
+  }
+
+  const [whole, fraction = ""] = normalized.split(".");
+  return BigInt(whole) * LAMPORTS_PER_SOL +
+    BigInt((fraction + "000000000").slice(0, 9));
+}
+
+export async function createDevnetBondingCurveLaunch(
+  raydium: RaydiumClient,
+  input: LaunchInput
+) {
+  const name = input.name.trim();
+  const symbol = input.symbol.trim().toUpperCase();
+
+  if (!name || name.length > 32) {
+    throw new Error("Token name must contain 1–32 characters.");
+  }
+  if (!/^[A-Z0-9]{1,10}$/.test(symbol)) {
+    throw new Error("Token symbol must contain 1–10 letters or numbers.");
+  }
+  if (!input.image.startsWith("https://")) {
+    throw new Error("Upload the token image to Pinata first.");
+  }
+  if (!Number.isInteger(input.decimals) || input.decimals < 0 || input.decimals > 18) {
+    throw new Error("Token decimals must be between 0 and 18.");
+  }
+  if (!Number.isInteger(input.curveAllocationPercent) ||
+      input.curveAllocationPercent < 51 ||
+      input.curveAllocationPercent > 80) {
+    throw new Error("Raydium curve allocation must be between 51% and 80%.");
+  }
+  if (!/^[1-9]\d*$/.test(input.supply.trim())) {
+    throw new Error("Total supply must be a positive whole number.");
+  }
+
+  const supply = BigInt(input.supply.trim()) * (10n ** BigInt(input.decimals));
+  if (supply <= 0n || supply > MAX_U64) {
+    throw new Error("Token supply is outside the supported on-chain range.");
+  }
+
+  const totalSellA =
+    (supply * BigInt(input.curveAllocationPercent)) / 100n;
+  const totalFundRaisingB = parseSolToLamports(input.fundraisingTargetSol);
+
+  if (totalFundRaisingB <= 0n || totalFundRaisingB > MAX_U64) {
+    throw new Error("Fundraising target must be greater than zero and within the on-chain limit.");
+  }
+
+  const programId = DEVNET_PROGRAM_ID.LAUNCHPAD_PROGRAM;
+  const configId = getPdaLaunchpadConfigId(
+    programId,
+    NATIVE_MINT,
+    0,
+    0
+  ).publicKey;
+
+  const configAccount = await raydium.connection.getAccountInfo(configId);
+  if (!configAccount || !configAccount.owner.equals(programId)) {
+    throw new Error("Verified Raydium LaunchLab SOL configuration was not found on Devnet.");
+  }
+
+  const configInfo = LaunchpadConfig.decode(configAccount.data);
+  if (!new PublicKey(configInfo.mintB).equals(NATIVE_MINT)) {
+    throw new Error("The selected LaunchLab configuration does not use SOL as its quote mint.");
+  }
+
+  if (supply < BigInt(configInfo.minSupplyA.toString())) {
+    throw new Error("Token supply is below Raydium's minimum for this Devnet configuration.");
+  }
+  if (totalFundRaisingB < BigInt(configInfo.minFundRaisingB.toString())) {
+    throw new Error("Fundraising target is below Raydium's minimum for this Devnet configuration.");
+  }
+
+  const apiConfigs = await raydium.api.fetchLaunchConfigs();
+  const apiConfig = apiConfigs.find(
+    (item) => item.key.pubKey === configId.toBase58()
+  );
+  if (!apiConfig) {
+    throw new Error("Raydium's Devnet LaunchLab API does not currently publish this configuration.");
+  }
+
+  const metadataUri = await uploadLaunchMetadata(name, symbol, input.image);
+  if (metadataUri.length > 200) {
+    throw new Error("The uploaded metadata URL is too long for the LaunchLab metadata instruction.");
+  }
+
+  // LaunchLab creates and controls a fresh mint during initialization.
+  // This is intentionally separate from the standalone Create a Token flow.
+  const mintKeypair = Keypair.generate();
+
+  const { execute, extInfo } = await raydium.launchpad.createLaunchpad({
+    programId,
+    mintA: mintKeypair.publicKey,
+    decimals: input.decimals,
+    name,
+    symbol,
+    uri: metadataUri,
+    migrateType: "cpmm",
+    configId,
+    configInfo,
+    mintBDecimals: 9,
+    mintBProgram: TOKEN_PROGRAM_ID,
+    buyAmount: new BN(0),
+    createOnly: true,
+    supply: new BN(supply.toString()),
+    totalSellA: new BN(totalSellA.toString()),
+    totalFundRaisingB: new BN(totalFundRaisingB.toString()),
+    extraSigners: [mintKeypair],
+    txVersion: TxVersion.V0,
+  });
+
+  // Raydium returns multiple transactions; execute in order so the mint
+  // initialization lands before any dependent instruction.
+  const sentInfo = await execute({ sequentially: true });
+  const txIds = (sentInfo as { txIds?: string[] }).txIds ?? [];
+
+  return {
+    mintAddress: mintKeypair.publicKey.toBase58(),
+    poolAddress: extInfo.address.poolId.toBase58(),
+    metadataUri,
+    fundraisingTargetLamports: totalFundRaisingB.toString(),
+    curveAllocationPercent: input.curveAllocationPercent,
+    txIds,
+    explorerMintUrl: `https://explorer.solana.com/address/${mintKeypair.publicKey.toBase58()}?cluster=devnet`,
+    explorerPoolUrl: `https://explorer.solana.com/address/${extInfo.address.poolId.toBase58()}?cluster=devnet`,
+    explorerTxUrls: txIds.map(
+      (signature) => `https://explorer.solana.com/tx/${signature}?cluster=devnet`
+    ),
+  };
+}
