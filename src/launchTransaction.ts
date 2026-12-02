@@ -93,6 +93,7 @@ export async function loadRaydiumForWallet(
     disableFeatureCheck: true,
     blockhashCommitment: "confirmed",
     signAllTransactions: wallet.signAllTransactions,
+    urlConfigs: DEV_API_URLS,
   });
 }
 
