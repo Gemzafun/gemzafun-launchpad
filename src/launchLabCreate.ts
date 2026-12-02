@@ -22,6 +22,7 @@ type LaunchInput = {
 };
 
 const MAX_U64 = 18446744073709551615n;
+const DEVNET_LAUNCHPAD_PLATFORM_ID = new PublicKey("2Jx4KTDrVSdWNazuGpcA8n3ZLTRGGBDxAWhuKe2Xcj2a");
 const LAMPORTS_PER_SOL = 1_000_000_000n;
 
 async function uploadLaunchMetadata(
@@ -141,6 +142,14 @@ export async function createDevnetBondingCurveLaunch(
     throw new Error("Raydium's Devnet LaunchLab API does not currently publish this configuration.");
   }
 
+  const platformAccount = await raydium.connection.getAccountInfo(DEVNET_LAUNCHPAD_PLATFORM_ID);
+  if (!platformAccount) {
+    throw new Error(`Raydium Devnet LaunchLab platform config is missing: ${DEVNET_LAUNCHPAD_PLATFORM_ID.toBase58()}`);
+  }
+  if (!platformAccount.owner.equals(programId)) {
+    throw new Error("Raydium Devnet LaunchLab platform config has an unexpected owner.");
+  }
+
   const metadataUri = await uploadLaunchMetadata(name, symbol, input.image);
   if (metadataUri.length > 200) {
     throw new Error("The uploaded metadata URL is too long for the LaunchLab metadata instruction.");
@@ -152,6 +161,7 @@ export async function createDevnetBondingCurveLaunch(
 
   const { execute, extInfo } = await raydium.launchpad.createLaunchpad({
     programId,
+    platformId: DEVNET_LAUNCHPAD_PLATFORM_ID,
     mintA: mintKeypair.publicKey,
     decimals: input.decimals,
     name,
