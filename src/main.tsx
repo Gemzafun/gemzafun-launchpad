@@ -16,6 +16,7 @@ import {
   runLaunchPreflight,
 } from "./launchTransaction";
 import { createDevnetToken } from "./tokenCreation";
+import { createDevnetBondingCurveLaunch } from "./launchLabCreate";
 import "./style.css";
 
 type WalletProvider = {
@@ -58,6 +59,10 @@ const [preflightStatus, setPreflightStatus] = useState(
 );
 
 const [preflightResult, setPreflightResult] = useState<any>(null);
+const [curveAllocationPercent, setCurveAllocationPercent] = useState("51");
+const [fundraisingTargetSol, setFundraisingTargetSol] = useState("1");
+const [launchLabCreateStatus, setLaunchLabCreateStatus] = useState("No bonding-curve launch created yet.");
+const [launchLabCreateResult, setLaunchLabCreateResult] = useState<any>(null);
 const [tokenName, setTokenName] = useState("");
 const [tokenSymbol, setTokenSymbol] = useState("");
 const [tokenImage, setTokenImage] = useState("");
@@ -483,6 +488,51 @@ async function uploadTokenImage(file: File) {
 }
 
 
+async function handleLaunchBondingCurve() {
+  if (!wallet || !raydiumSdk) {
+    setLaunchLabCreateStatus("Connect Phantom and Raydium SDK first.");
+    return;
+  }
+
+  if (!tokenImage) {
+    setLaunchLabCreateStatus("Upload a token image before launching.");
+    return;
+  }
+
+  const confirmed = window.confirm(
+    "This will create a NEW token mint managed by Raydium LaunchLab on Solana Devnet. It will not reuse the separate token created with Create a Token. Continue?"
+  );
+  if (!confirmed) return;
+
+  setBusy(true);
+  setLaunchLabCreateResult(null);
+  setLaunchLabCreateStatus("Preparing Raydium LaunchLab transaction...");
+
+  try {
+    const result = await createDevnetBondingCurveLaunch(raydiumSdk, {
+      name: tokenName,
+      symbol: tokenSymbol,
+      image: tokenImage,
+      supply: tokenSupply,
+      decimals: Number(tokenDecimals),
+      curveAllocationPercent: Number(curveAllocationPercent),
+      fundraisingTargetSol,
+    });
+
+    setLaunchLabCreateResult(result);
+    setLaunchLabCreateStatus("LaunchLab bonding-curve launch created successfully on Devnet.");
+  } catch (error) {
+    setLaunchLabCreateStatus(
+      error instanceof Error
+        ? "LaunchLab launch failed: " + error.message
+        : "LaunchLab launch failed."
+    );
+  } finally {
+    setBusy(false);
+  }
+}
+
+
 async function handleCreateToken() {
   if (!wallet || !walletProvider) {
     setStatus("Connect Phantom before creating a token.");
@@ -663,6 +713,80 @@ try {
 >
   {busy ? "Checking..." : "Check Launch Readiness"}
 </button>
+</div>
+
+<div className="launch-card">
+  <h2>Launch on Bonding Curve</h2>
+  <p>
+    Create a new Raydium LaunchLab token and initialize its SOL bonding curve.
+    This is separate from the standalone Create a Token transaction.
+  </p>
+
+  <label htmlFor="curve-allocation">Curve allocation (%)</label>
+  <input
+    id="curve-allocation"
+    type="number"
+    min="51"
+    max="80"
+    step="1"
+    value={curveAllocationPercent}
+    onChange={(e) => setCurveAllocationPercent(e.target.value)}
+  />
+
+  <label htmlFor="fundraising-target">Graduation fundraising target (SOL)</label>
+  <input
+    id="fundraising-target"
+    type="text"
+    inputMode="decimal"
+    value={fundraisingTargetSol}
+    onChange={(e) => setFundraisingTargetSol(e.target.value)}
+  />
+
+  <p className="field-hint">
+    The target is SOL raised by the bonding curve, not a USD market-cap target.
+    The current Devnet test default is 1 SOL. The remaining token allocation
+    is reserved for migration according to Raydium's LaunchLab rules.
+  </p>
+
+  <button
+    type="button"
+    disabled={busy || imageUploading || !wallet || !raydiumSdk}
+    onClick={handleLaunchBondingCurve}
+  >
+    {busy ? "Preparing Launch..." : "Launch on Bonding Curve"}
+  </button>
+
+  <div className="program-status">
+    <h3>LaunchLab Transaction</h3>
+    <p>{launchLabCreateStatus}</p>
+    {launchLabCreateResult && (
+      <>
+        <p>New LaunchLab mint:</p>
+        <p className="address">{launchLabCreateResult.mintAddress}</p>
+        <p>Bonding-curve pool:</p>
+        <p className="address">{launchLabCreateResult.poolAddress}</p>
+        <p>Curve allocation: {launchLabCreateResult.curveAllocationPercent}%</p>
+        <p>Fundraising target: {fundraisingTargetSol} SOL</p>
+        <p>
+          <a href={launchLabCreateResult.explorerMintUrl} target="_blank" rel="noopener noreferrer">
+            View LaunchLab mint on Solana Explorer
+          </a>
+        </p>
+        <p>
+          <a href={launchLabCreateResult.explorerPoolUrl} target="_blank" rel="noopener noreferrer">
+            View bonding-curve pool on Solana Explorer
+          </a>
+        </p>
+        {launchLabCreateResult.explorerTxUrls.map((url: string, index: number) => (
+          <p key={url}>
+            <a href={url} target="_blank" rel="noopener noreferrer">
+              View Launch transaction {index + 1}
+            </a>
+          </p>
+        ))}
+      </>
+    )}
+  </div>
 </div>
 
 
