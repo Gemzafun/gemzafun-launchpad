@@ -22,6 +22,7 @@ type LaunchInput = {
 };
 
 const MAX_U64 = 18446744073709551615n;
+const DEVNET_LAUNCHPAD_PLATFORM_ID = new PublicKey("2Jx4KTDrVSdWNazuGpcA8n3ZLTRGGBDxAWhuKe2Xcj2a");
 const LAMPORTS_PER_SOL = 1_000_000_000n;
 
 async function uploadLaunchMetadata(
@@ -69,7 +70,8 @@ function parseSolToLamports(value: string): bigint {
 
 export async function createDevnetBondingCurveLaunch(
   raydium: RaydiumClient,
-  input: LaunchInput
+  input: LaunchInput,
+  onStatus?: (message: string) => void
 ) {
   const name = input.name.trim();
   const symbol = input.symbol.trim().toUpperCase();
@@ -83,8 +85,8 @@ export async function createDevnetBondingCurveLaunch(
   if (!input.image.startsWith("https://")) {
     throw new Error("Upload the token image to Pinata first.");
   }
-  if (!Number.isInteger(input.decimals) || input.decimals < 0 || input.decimals > 18) {
-    throw new Error("Token decimals must be between 0 and 18.");
+  if (input.decimals !== 6) {
+    throw new Error("Raydium LaunchLab requires exactly 6 token decimals.");
   }
   if (!Number.isInteger(input.curveAllocationPercent) ||
       input.curveAllocationPercent < 51 ||
@@ -116,6 +118,7 @@ export async function createDevnetBondingCurveLaunch(
     0
   ).publicKey;
 
+  onStatus?.("Verifying LaunchLab configuration...");
   const configAccount = await raydium.connection.getAccountInfo(configId);
   if (!configAccount || !configAccount.owner.equals(programId)) {
     throw new Error("Verified Raydium LaunchLab SOL configuration was not found on Devnet.");
@@ -141,6 +144,15 @@ export async function createDevnetBondingCurveLaunch(
     throw new Error("Raydium's Devnet LaunchLab API does not currently publish this configuration.");
   }
 
+  const platformAccount = await raydium.connection.getAccountInfo(DEVNET_LAUNCHPAD_PLATFORM_ID);
+  if (!platformAccount) {
+    throw new Error(`Raydium Devnet LaunchLab platform config is missing: ${DEVNET_LAUNCHPAD_PLATFORM_ID.toBase58()}`);
+  }
+  if (!platformAccount.owner.equals(programId)) {
+    throw new Error("Raydium Devnet LaunchLab platform config has an unexpected owner.");
+  }
+
+  onStatus?.("Uploading LaunchLab metadata...");
   const metadataUri = await uploadLaunchMetadata(name, symbol, input.image);
   if (metadataUri.length > 200) {
     throw new Error("The uploaded metadata URL is too long for the LaunchLab metadata instruction.");
@@ -150,8 +162,10 @@ export async function createDevnetBondingCurveLaunch(
   // This is intentionally separate from the standalone Create a Token flow.
   const mintKeypair = Keypair.generate();
 
-  const { execute, extInfo } = await raydium.launchpad.createLaunchpad({
+  onStatus?.("Building LaunchLab transactions...");
+  const { execute, transactions, extInfo } = await raydium.launchpad.createLaunchpad({
     programId,
+    platformId: DEVNET_LAUNCHPAD_PLATFORM_ID,
     mintA: mintKeypair.publicKey,
     decimals: input.decimals,
     name,
@@ -171,9 +185,77 @@ export async function createDevnetBondingCurveLaunch(
     txVersion: TxVersion.V0,
   });
 
+  // Simulate every built transaction before asking Phantom to sign.
+  // This catches on-chain instruction/configuration errors before wallet approval.
+  onStatus?.(`Simulating ${transactions.length} LaunchLab transaction(s) before Phantom approval...`);
+  for (let index = 0; index < transactions.length; index += 1) {
+    const simulation = await raydium.connection.simulateTransaction(
+      transactions[index],
+      {
+        commitment: "confirmed",
+        sigVerify: false,
+        replaceRecentBlockhash: true,
+      }
+    );
+
+    if (simulation.value.err) {
+      const logs = simulation.value.logs ?? [];
+      throw new Error([
+        `LaunchLab transaction ${index + 1} pre-sign simulation failed: ${JSON.stringify(simulation.value.err)}`,
+        ...logs,
+      ].join("\n"));
+    }
+  }
+  onStatus?.("Pre-sign simulation passed. Waiting for Phantom approval...");
+
   // Raydium returns multiple transactions; execute in order so the mint
   // initialization lands before any dependent instruction.
-  const sentInfo = await execute({ sequentially: true });
+  onStatus?.("Waiting for Phantom approval and transaction submission...");
+  const sentInfo = await execute({
+    sequentially: true,
+    // Enable RPC preflight so Solana returns simulation logs instead of
+    // silently accepting a transaction that later fails on-chain.
+    skipPreflight: false,
+    onTxUpdate: (txUpdates) => {
+      // Raydium passes the cumulative list of transaction updates.
+      // Show the newest transaction's current status.
+      const latestUpdate = txUpdates[txUpdates.length - 1];
+      if (!latestUpdate) return;
+
+      const { txId, status } = latestUpdate;
+      onStatus?.(
+        status === "sent"
+          ? `Transaction submitted: ${txId}`
+          : status === "success"
+            ? `Transaction confirmed: ${txId}`
+            : `Transaction reported ${status}: ${txId}`
+      );
+    },
+  }).catch(async (error: unknown) => {
+    const candidate = error as {
+      message?: unknown;
+      logs?: unknown;
+      getLogs?: (connection?: typeof raydium.connection) => Promise<string[] | undefined>;
+    };
+    let logs = Array.isArray(candidate.logs)
+      ? candidate.logs.map(String)
+      : [];
+
+    if (logs.length === 0 && typeof candidate.getLogs === "function") {
+      try {
+        logs = (await candidate.getLogs(raydium.connection)) ?? [];
+      } catch (logError) {
+        logs = [`Could not retrieve simulation logs: ${String(logError)}`];
+      }
+    }
+
+    const cause = candidate.message ? String(candidate.message) : String(error);
+    throw new Error([
+      "LaunchLab transaction execution failed.",
+      `Cause: ${cause}`,
+      ...(logs.length > 0 ? ["Solana simulation logs:", ...logs] : []),
+    ].join("\n"));
+  });
   const txIds = (sentInfo as { txIds?: string[] }).txIds ?? [];
 
   return {

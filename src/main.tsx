@@ -342,9 +342,9 @@ async function connectWallet() {
 
     const response = await provider.connect();
     const address = response.publicKey.toString();
-if (!provider.signAllTransactions) {
+if (!provider.signTransaction) {
   throw new Error(
-    "Your Phantom wallet does not support transaction batch signing."
+    "Your Phantom wallet does not support transaction signing."
   );
 }
 
@@ -382,8 +382,8 @@ setRaydiumStatus("Raydium SDK not connected");
   }
 
 async function connectRaydiumSdk() {
-  if (!wallet || !walletProvider?.signAllTransactions) {
-    setRaydiumStatus("Connect Phantom first.");
+  if (!wallet || !walletProvider?.signTransaction) {
+    setRaydiumStatus("Connect Phantom with transaction-signing support first.");
     return;
   }
 
@@ -392,8 +392,61 @@ async function connectRaydiumSdk() {
 
     const sdk = await loadRaydiumForWallet({
       publicKey: new PublicKey(wallet),
-      signAllTransactions: (transactions) =>
-        walletProvider.signAllTransactions!(transactions),
+      signAllTransactions: async (transactions) => {
+        console.info("GEMZA Phantom sequential signing started:", {
+          transactionCount: transactions.length,
+        });
+        const signedTransactions: any[] = [];
+
+        try {
+          for (let index = 0; index < transactions.length; index += 1) {
+            setLaunchLabCreateStatus(
+              `Phantom signing transaction ${index + 1} of ${transactions.length}...`
+            );
+
+            // Ask Phantom to sign one transaction at a time rather than
+            // using signAllTransactions, which returned -32603 in testing.
+            const signed = await walletProvider.signTransaction!(transactions[index]);
+            signedTransactions.push(signed);
+          }
+
+          console.info("GEMZA Phantom sequential signing completed:", {
+            requested: transactions.length,
+            returned: signedTransactions.length,
+          });
+          setLaunchLabCreateStatus(
+            `Phantom signed ${signedTransactions.length} transaction(s) individually.`
+          );
+          return signedTransactions;
+        } catch (error) {
+          console.error("GEMZA Phantom sequential signing error:", error);
+          let detail: string;
+          if (error instanceof Error) {
+            const candidate = error as Error & {
+              code?: unknown;
+              data?: unknown;
+              cause?: unknown;
+            };
+            detail = [
+              candidate.name,
+              candidate.message,
+              candidate.code !== undefined ? `code=${String(candidate.code)}` : "",
+              candidate.data !== undefined ? `data=${JSON.stringify(candidate.data)}` : "",
+              candidate.cause !== undefined ? `cause=${String(candidate.cause)}` : "",
+            ].filter(Boolean).join(" | ");
+          } else {
+            try {
+              detail = JSON.stringify(error);
+            } catch {
+              detail = String(error);
+            }
+          }
+          setLaunchLabCreateStatus(
+            `Phantom individual signing failed: ${detail || String(error)}`
+          );
+          throw new Error(`Phantom signTransaction failed: ${detail || String(error)}`);
+        }
+      },
     });
 
     setRaydiumSdk(sdk);
@@ -427,7 +480,7 @@ async function handleLaunchPreflight() {
       symbol: tokenSymbol,
       image: tokenImage,
       supply: tokenSupply,
-      decimals: Number(tokenDecimals),
+      decimals: 6,
     });
 
     setPreflightResult(result);
@@ -509,24 +562,26 @@ async function handleLaunchBondingCurve() {
   setLaunchLabCreateStatus("Preparing Raydium LaunchLab transaction...");
 
   try {
-    const result = await createDevnetBondingCurveLaunch(raydiumSdk, {
-      name: tokenName,
-      symbol: tokenSymbol,
-      image: tokenImage,
-      supply: tokenSupply,
-      decimals: Number(tokenDecimals),
-      curveAllocationPercent: Number(curveAllocationPercent),
-      fundraisingTargetSol,
-    });
+    const result = await createDevnetBondingCurveLaunch(
+      raydiumSdk,
+      {
+        name: tokenName,
+        symbol: tokenSymbol,
+        image: tokenImage,
+        supply: tokenSupply,
+        decimals: 6,
+        curveAllocationPercent: Number(curveAllocationPercent),
+        fundraisingTargetSol,
+      },
+      (message) => setLaunchLabCreateStatus(message)
+    );
 
     setLaunchLabCreateResult(result);
     setLaunchLabCreateStatus("LaunchLab bonding-curve launch created successfully on Devnet.");
   } catch (error) {
-    setLaunchLabCreateStatus(
-      error instanceof Error
-        ? "LaunchLab launch failed: " + error.message
-        : "LaunchLab launch failed."
-    );
+    console.error("LaunchLab execution error:", error);
+    const detail = error instanceof Error ? error.message : String(error);
+    setLaunchLabCreateStatus("LaunchLab launch failed: " + detail);
   } finally {
     setBusy(false);
   }
@@ -720,6 +775,10 @@ try {
   <p>
     Create a new Raydium LaunchLab token and initialize its SOL bonding curve.
     This is separate from the standalone Create a Token transaction.
+  </p>
+  <p className="field-hint">
+    Raydium LaunchLab requires 6 decimals. The Token decimals setting above
+    applies only to the standalone Create a Token flow.
   </p>
 
   <label htmlFor="curve-allocation">Curve allocation (%)</label>
