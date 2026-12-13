@@ -163,7 +163,7 @@ export async function createDevnetBondingCurveLaunch(
   const mintKeypair = Keypair.generate();
 
   onStatus?.("Building LaunchLab transactions...");
-  const { execute, extInfo } = await raydium.launchpad.createLaunchpad({
+  const { execute, transactions, extInfo } = await raydium.launchpad.createLaunchpad({
     programId,
     platformId: DEVNET_LAUNCHPAD_PLATFORM_ID,
     mintA: mintKeypair.publicKey,
@@ -184,6 +184,29 @@ export async function createDevnetBondingCurveLaunch(
     extraSigners: [mintKeypair],
     txVersion: TxVersion.V0,
   });
+
+  // Simulate every built transaction before asking Phantom to sign.
+  // This catches on-chain instruction/configuration errors before wallet approval.
+  onStatus?.(`Simulating ${transactions.length} LaunchLab transaction(s) before Phantom approval...`);
+  for (let index = 0; index < transactions.length; index += 1) {
+    const simulation = await raydium.connection.simulateTransaction(
+      transactions[index],
+      {
+        commitment: "confirmed",
+        sigVerify: false,
+        replaceRecentBlockhash: true,
+      }
+    );
+
+    if (simulation.value.err) {
+      const logs = simulation.value.logs ?? [];
+      throw new Error([
+        `LaunchLab transaction ${index + 1} pre-sign simulation failed: ${JSON.stringify(simulation.value.err)}`,
+        ...logs,
+      ].join("\n"));
+    }
+  }
+  onStatus?.("Pre-sign simulation passed. Waiting for Phantom approval...");
 
   // Raydium returns multiple transactions; execute in order so the mint
   // initialization lands before any dependent instruction.
