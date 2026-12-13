@@ -509,24 +509,26 @@ async function handleLaunchBondingCurve() {
   setLaunchLabCreateStatus("Preparing Raydium LaunchLab transaction...");
 
   try {
-    const result = await createDevnetBondingCurveLaunch(raydiumSdk, {
-      name: tokenName,
-      symbol: tokenSymbol,
-      image: tokenImage,
-      supply: tokenSupply,
-      decimals: 6,
-      curveAllocationPercent: Number(curveAllocationPercent),
-      fundraisingTargetSol,
-    });
+    const result = await createDevnetBondingCurveLaunch(
+      raydiumSdk,
+      {
+        name: tokenName,
+        symbol: tokenSymbol,
+        image: tokenImage,
+        supply: tokenSupply,
+        decimals: 6,
+        curveAllocationPercent: Number(curveAllocationPercent),
+        fundraisingTargetSol,
+      },
+      (message) => setLaunchLabCreateStatus(message)
+    );
 
     setLaunchLabCreateResult(result);
     setLaunchLabCreateStatus("LaunchLab bonding-curve launch created successfully on Devnet.");
   } catch (error) {
-    setLaunchLabCreateStatus(
-      error instanceof Error
-        ? "LaunchLab launch failed: " + error.message
-        : "LaunchLab launch failed."
-    );
+    console.error("LaunchLab execution error:", error);
+    const detail = error instanceof Error ? error.message : String(error);
+    setLaunchLabCreateStatus("LaunchLab launch failed: " + detail);
   } finally {
     setBusy(false);
   }
