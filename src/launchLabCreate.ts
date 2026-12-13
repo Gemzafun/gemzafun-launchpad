@@ -70,7 +70,8 @@ function parseSolToLamports(value: string): bigint {
 
 export async function createDevnetBondingCurveLaunch(
   raydium: RaydiumClient,
-  input: LaunchInput
+  input: LaunchInput,
+  onStatus?: (message: string) => void
 ) {
   const name = input.name.trim();
   const symbol = input.symbol.trim().toUpperCase();
@@ -117,6 +118,7 @@ export async function createDevnetBondingCurveLaunch(
     0
   ).publicKey;
 
+  onStatus?.("Verifying LaunchLab configuration...");
   const configAccount = await raydium.connection.getAccountInfo(configId);
   if (!configAccount || !configAccount.owner.equals(programId)) {
     throw new Error("Verified Raydium LaunchLab SOL configuration was not found on Devnet.");
@@ -150,6 +152,7 @@ export async function createDevnetBondingCurveLaunch(
     throw new Error("Raydium Devnet LaunchLab platform config has an unexpected owner.");
   }
 
+  onStatus?.("Uploading LaunchLab metadata...");
   const metadataUri = await uploadLaunchMetadata(name, symbol, input.image);
   if (metadataUri.length > 200) {
     throw new Error("The uploaded metadata URL is too long for the LaunchLab metadata instruction.");
@@ -159,6 +162,7 @@ export async function createDevnetBondingCurveLaunch(
   // This is intentionally separate from the standalone Create a Token flow.
   const mintKeypair = Keypair.generate();
 
+  onStatus?.("Building LaunchLab transactions...");
   const { execute, extInfo } = await raydium.launchpad.createLaunchpad({
     programId,
     platformId: DEVNET_LAUNCHPAD_PLATFORM_ID,
@@ -183,7 +187,19 @@ export async function createDevnetBondingCurveLaunch(
 
   // Raydium returns multiple transactions; execute in order so the mint
   // initialization lands before any dependent instruction.
-  const sentInfo = await execute({ sequentially: true });
+  onStatus?.("Waiting for Phantom approval and transaction submission...");
+  const sentInfo = await execute({
+    sequentially: true,
+    onTxUpdate: ({ txId, status }) => {
+      onStatus?.(
+        status === "sent"
+          ? `Transaction submitted: ${txId}`
+          : status === "success"
+            ? `Transaction confirmed: ${txId}`
+            : `Transaction reported ${status}: ${txId}`
+      );
+    },
+  });
   const txIds = (sentInfo as { txIds?: string[] }).txIds ?? [];
 
   return {
