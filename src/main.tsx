@@ -342,9 +342,9 @@ async function connectWallet() {
 
     const response = await provider.connect();
     const address = response.publicKey.toString();
-if (!provider.signAllTransactions) {
+if (!provider.signTransaction) {
   throw new Error(
-    "Your Phantom wallet does not support transaction batch signing."
+    "Your Phantom wallet does not support transaction signing."
   );
 }
 
@@ -382,8 +382,8 @@ setRaydiumStatus("Raydium SDK not connected");
   }
 
 async function connectRaydiumSdk() {
-  if (!wallet || !walletProvider?.signAllTransactions) {
-    setRaydiumStatus("Connect Phantom first.");
+  if (!wallet || !walletProvider?.signTransaction) {
+    setRaydiumStatus("Connect Phantom with transaction-signing support first.");
     return;
   }
 
@@ -393,27 +393,33 @@ async function connectRaydiumSdk() {
     const sdk = await loadRaydiumForWallet({
       publicKey: new PublicKey(wallet),
       signAllTransactions: async (transactions) => {
-        console.info("GEMZA Phantom signing started:", {
+        console.info("GEMZA Phantom sequential signing started:", {
           transactionCount: transactions.length,
         });
-        setLaunchLabCreateStatus(
-          `Phantom signing ${transactions.length} transaction(s)...`
-        );
+        const signedTransactions: any[] = [];
 
         try {
-          const signedTransactions =
-            await walletProvider.signAllTransactions!(transactions);
+          for (let index = 0; index < transactions.length; index += 1) {
+            setLaunchLabCreateStatus(
+              `Phantom signing transaction ${index + 1} of ${transactions.length}...`
+            );
 
-          console.info("GEMZA Phantom signing completed:", {
+            // Ask Phantom to sign one transaction at a time rather than
+            // using signAllTransactions, which returned -32603 in testing.
+            const signed = await walletProvider.signTransaction!(transactions[index]);
+            signedTransactions.push(signed);
+          }
+
+          console.info("GEMZA Phantom sequential signing completed:", {
             requested: transactions.length,
-            returned: signedTransactions?.length,
+            returned: signedTransactions.length,
           });
           setLaunchLabCreateStatus(
-            `Phantom returned ${signedTransactions?.length ?? 0} signed transaction(s).`
+            `Phantom signed ${signedTransactions.length} transaction(s) individually.`
           );
           return signedTransactions;
         } catch (error) {
-          console.error("GEMZA Phantom signing error:", error);
+          console.error("GEMZA Phantom sequential signing error:", error);
           let detail: string;
           if (error instanceof Error) {
             const candidate = error as Error & {
@@ -436,9 +442,9 @@ async function connectRaydiumSdk() {
             }
           }
           setLaunchLabCreateStatus(
-            `Phantom signing failed: ${detail || String(error)}`
+            `Phantom individual signing failed: ${detail || String(error)}`
           );
-          throw new Error(`Phantom signAllTransactions failed: ${detail || String(error)}`);
+          throw new Error(`Phantom signTransaction failed: ${detail || String(error)}`);
         }
       },
     });
