@@ -231,7 +231,7 @@ export async function createDevnetBondingCurveLaunch(
       "LaunchLab transaction execution failed.",
       `Cause: ${cause}`,
       ...(logs.length > 0 ? ["Solana simulation logs:", ...logs] : []),
-    ].join("\\n"));
+    ].join("\n"));
   });
   const txIds = (sentInfo as { txIds?: string[] }).txIds ?? [];
 
