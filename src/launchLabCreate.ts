@@ -84,8 +84,8 @@ export async function createDevnetBondingCurveLaunch(
   if (!input.image.startsWith("https://")) {
     throw new Error("Upload the token image to Pinata first.");
   }
-  if (!Number.isInteger(input.decimals) || input.decimals < 0 || input.decimals > 18) {
-    throw new Error("Token decimals must be between 0 and 18.");
+  if (input.decimals !== 6) {
+    throw new Error("Raydium LaunchLab requires exactly 6 token decimals.");
   }
   if (!Number.isInteger(input.curveAllocationPercent) ||
       input.curveAllocationPercent < 51 ||
