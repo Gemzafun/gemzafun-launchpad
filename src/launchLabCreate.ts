@@ -190,7 +190,13 @@ export async function createDevnetBondingCurveLaunch(
   onStatus?.("Waiting for Phantom approval and transaction submission...");
   const sentInfo = await execute({
     sequentially: true,
-    onTxUpdate: ({ txId, status }) => {
+    onTxUpdate: (txUpdates) => {
+      // Raydium passes the cumulative list of transaction updates.
+      // Show the newest transaction's current status.
+      const latestUpdate = txUpdates[txUpdates.length - 1];
+      if (!latestUpdate) return;
+
+      const { txId, status } = latestUpdate;
       onStatus?.(
         status === "sent"
           ? `Transaction submitted: ${txId}`
