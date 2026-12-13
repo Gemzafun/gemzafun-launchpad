@@ -427,7 +427,7 @@ async function handleLaunchPreflight() {
       symbol: tokenSymbol,
       image: tokenImage,
       supply: tokenSupply,
-      decimals: Number(tokenDecimals),
+      decimals: 6,
     });
 
     setPreflightResult(result);
@@ -514,7 +514,7 @@ async function handleLaunchBondingCurve() {
       symbol: tokenSymbol,
       image: tokenImage,
       supply: tokenSupply,
-      decimals: Number(tokenDecimals),
+      decimals: 6,
       curveAllocationPercent: Number(curveAllocationPercent),
       fundraisingTargetSol,
     });
@@ -720,6 +720,10 @@ try {
   <p>
     Create a new Raydium LaunchLab token and initialize its SOL bonding curve.
     This is separate from the standalone Create a Token transaction.
+  </p>
+  <p className="field-hint">
+    Raydium LaunchLab requires 6 decimals. The Token decimals setting above
+    applies only to the standalone Create a Token flow.
   </p>
 
   <label htmlFor="curve-allocation">Curve allocation (%)</label>
