@@ -392,8 +392,55 @@ async function connectRaydiumSdk() {
 
     const sdk = await loadRaydiumForWallet({
       publicKey: new PublicKey(wallet),
-      signAllTransactions: (transactions) =>
-        walletProvider.signAllTransactions!(transactions),
+      signAllTransactions: async (transactions) => {
+        console.info("GEMZA Phantom signing started:", {
+          transactionCount: transactions.length,
+        });
+        setLaunchLabCreateStatus(
+          `Phantom signing ${transactions.length} transaction(s)...`
+        );
+
+        try {
+          const signedTransactions =
+            await walletProvider.signAllTransactions!(transactions);
+
+          console.info("GEMZA Phantom signing completed:", {
+            requested: transactions.length,
+            returned: signedTransactions?.length,
+          });
+          setLaunchLabCreateStatus(
+            `Phantom returned ${signedTransactions?.length ?? 0} signed transaction(s).`
+          );
+          return signedTransactions;
+        } catch (error) {
+          console.error("GEMZA Phantom signing error:", error);
+          let detail: string;
+          if (error instanceof Error) {
+            const candidate = error as Error & {
+              code?: unknown;
+              data?: unknown;
+              cause?: unknown;
+            };
+            detail = [
+              candidate.name,
+              candidate.message,
+              candidate.code !== undefined ? `code=${String(candidate.code)}` : "",
+              candidate.data !== undefined ? `data=${JSON.stringify(candidate.data)}` : "",
+              candidate.cause !== undefined ? `cause=${String(candidate.cause)}` : "",
+            ].filter(Boolean).join(" | ");
+          } else {
+            try {
+              detail = JSON.stringify(error);
+            } catch {
+              detail = String(error);
+            }
+          }
+          setLaunchLabCreateStatus(
+            `Phantom signing failed: ${detail || String(error)}`
+          );
+          throw new Error(`Phantom signAllTransactions failed: ${detail || String(error)}`);
+        }
+      },
     });
 
     setRaydiumSdk(sdk);
