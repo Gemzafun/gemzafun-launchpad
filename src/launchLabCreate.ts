@@ -190,6 +190,9 @@ export async function createDevnetBondingCurveLaunch(
   onStatus?.("Waiting for Phantom approval and transaction submission...");
   const sentInfo = await execute({
     sequentially: true,
+    // Enable RPC preflight so Solana returns simulation logs instead of
+    // silently accepting a transaction that later fails on-chain.
+    skipPreflight: false,
     onTxUpdate: (txUpdates) => {
       // Raydium passes the cumulative list of transaction updates.
       // Show the newest transaction's current status.
@@ -205,6 +208,30 @@ export async function createDevnetBondingCurveLaunch(
             : `Transaction reported ${status}: ${txId}`
       );
     },
+  }).catch(async (error: unknown) => {
+    const candidate = error as {
+      message?: unknown;
+      logs?: unknown;
+      getLogs?: (connection?: typeof raydium.connection) => Promise<string[] | undefined>;
+    };
+    let logs = Array.isArray(candidate.logs)
+      ? candidate.logs.map(String)
+      : [];
+
+    if (logs.length === 0 && typeof candidate.getLogs === "function") {
+      try {
+        logs = (await candidate.getLogs(raydium.connection)) ?? [];
+      } catch (logError) {
+        logs = [`Could not retrieve simulation logs: ${String(logError)}`];
+      }
+    }
+
+    const cause = candidate.message ? String(candidate.message) : String(error);
+    throw new Error([
+      "LaunchLab transaction execution failed.",
+      `Cause: ${cause}`,
+      ...(logs.length > 0 ? ["Solana simulation logs:", ...logs] : []),
+    ].join("\\n"));
   });
   const txIds = (sentInfo as { txIds?: string[] }).txIds ?? [];
 
